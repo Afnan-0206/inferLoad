@@ -106,7 +106,7 @@ InferLoad requires **Python 3.12+**.
 
 ### Clone and Install
 ```bash
-git clone https://github.com/inferload/inferload.git
+git clone https://github.com/Afnan-0206/inferLoad.git
 cd inferLoad
 
 # Create and activate virtual environment
