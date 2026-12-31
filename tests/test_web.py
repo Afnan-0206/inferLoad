@@ -301,3 +301,51 @@ def test_web_validate_relative_mock_endpoint(client: TestClient) -> None:
     assert data["valid"] is True
     assert data["errors"] == []
 
+
+
+def test_web_benchmark_number_defaults_satisfy_native_constraints(client: TestClient) -> None:
+    """Keep the initial demo form submittable, including hidden advanced inputs."""
+    from decimal import Decimal
+    from html.parser import HTMLParser
+
+    class BenchmarkNumberInputs(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self.in_benchmark_form = False
+            self.inputs: dict[str, dict[str, str | None]] = {}
+
+        def handle_starttag(self, tag, attrs) -> None:
+            attributes = dict(attrs)
+            if tag == "form" and attributes.get("id") == "benchmark-form":
+                self.in_benchmark_form = True
+            if self.in_benchmark_form and tag == "input" and attributes.get("type") == "number":
+                self.inputs[attributes["id"]] = attributes
+
+        def handle_endtag(self, tag) -> None:
+            if tag == "form":
+                self.in_benchmark_form = False
+
+    parser = BenchmarkNumberInputs()
+    parser.feed(client.get("/").text)
+    expected = {
+        "slo-ttft": ("350", "1", "1"),
+        "slo-latency": ("1500", "1", "1"),
+        "slo-throughput": ("1.0", "0.1", "0.1"),
+        "arrival-rate": ("2.0", "0.1", "0.1"),
+    }
+    for input_id, constraints in expected.items():
+        attrs = parser.inputs[input_id]
+        assert (attrs["value"], attrs["min"], attrs["step"]) == constraints
+    for input_id, attrs in parser.inputs.items():
+        if "value" not in attrs:
+            continue
+        value = Decimal(attrs["value"])
+        minimum = Decimal(attrs.get("min", "0"))
+        if "min" in attrs:
+            assert value >= minimum, input_id
+        if "max" in attrs:
+            assert value <= Decimal(attrs["max"]), input_id
+        if attrs.get("step") != "any":
+            step = Decimal(attrs.get("step", "1"))
+            base = minimum if "min" in attrs else value
+            assert (value - base) % step == 0, input_id
