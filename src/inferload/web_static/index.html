@@ -88,6 +88,12 @@
       </div>
 
       <div class="new-benchmark-container">
+        <section class="lab-intro" aria-labelledby="lab-intro-title">
+          <p class="lab-kicker">Inference laboratory / Experiment setup</p>
+          <h1 id="lab-intro-title">Measure how your model behaves under load.</h1>
+          <p>Choose a target, workload and latency objective. Run the experiment, then review measured timings, failures and tested compliant points.</p>
+          <p class="lab-note"><strong>First time?</strong> Use the Demo Mock preset to see the complete workflow. Mock timings describe a synthetic server, not the performance of a real GPU or model.</p>
+        </section>
         <form id="benchmark-form" class="mockup-form" autocomplete="off">
           <div class="new-benchmark-cards-grid">
             
@@ -147,9 +153,9 @@
                 <div>
                   <h3 class="config-card-title">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 20V10"></path><path d="M12 20V4"></path><path d="M6 20v14"></path></svg>
-                    Multi-Concurrency Sweep &amp; Physics
+                    Workload and concurrency
                   </h3>
-                  <p class="config-card-desc">Define tested load steps to observe TTFT and latency scaling knee.</p>
+                  <p class="config-card-desc">Compare measured latency and throughput at the selected concurrency levels.</p>
                 </div>
               </div>
 
@@ -164,8 +170,8 @@
                 </div>
                 <input type="text" id="sweep-concurrency" class="mockup-input-subtle" value="1, 2, 4" placeholder="1, 2, 4">
                 <div class="concurrency-calibration-advisory">
-                  <span class="advisory-pill">c &le; 128 Calibrated</span>
-                  <span class="advisory-hint">Single-instance precision envelope. For c &gt; 500, see distributed topology.</span>
+                  <span class="advisory-pill">Single-host experiment</span>
+                  <span class="advisory-hint">Client hardware can limit measurements. Start small and increase concurrency only as needed.</span>
                 </div>
               </div>
 
@@ -225,7 +231,7 @@
                   <div class="slo-inline-row">
                     <span class="slo-tag">&lt;</span>
                     <div class="slo-input-wrap">
-                      <input type="number" id="slo-ttft" value="350" min="1" step="50" class="slo-input">
+                      <input type="number" id="slo-ttft" value="350" min="1" step="1" class="slo-input">
                       <span class="slo-unit">ms</span>
                     </div>
                   </div>
@@ -236,7 +242,7 @@
                   <div class="slo-inline-row">
                     <span class="slo-tag">&lt;</span>
                     <div class="slo-input-wrap">
-                      <input type="number" id="slo-latency" value="1500" min="1" step="50" class="slo-input">
+                      <input type="number" id="slo-latency" value="1500" min="1" step="1" class="slo-input">
                       <span class="slo-unit">ms</span>
                     </div>
                   </div>
@@ -247,7 +253,7 @@
                   <div class="slo-inline-row">
                     <span class="slo-tag">&ge;</span>
                     <div class="slo-input-wrap">
-                      <input type="number" id="slo-throughput" value="1.0" min="0.1" step="0.5" class="slo-input">
+                      <input type="number" id="slo-throughput" value="1.0" min="0.1" step="0.1" class="slo-input">
                       <span class="slo-unit">req/s</span>
                     </div>
                   </div>
@@ -310,7 +316,7 @@
                   </div>
                   <div class="sidebar-group" id="open-loop-rate-group" style="display: none;">
                     <label for="arrival-rate" class="group-title">Target Arrival Rate (req/s)</label>
-                    <input type="number" id="arrival-rate" class="mockup-input" value="2.0" min="0.1" step="0.5">
+                    <input type="number" id="arrival-rate" class="mockup-input" value="2.0" min="0.1" step="0.1">
                   </div>
                 </div>
               </div>
