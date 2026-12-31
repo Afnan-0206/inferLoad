@@ -307,8 +307,11 @@ function initFormControls() {
     resetBtn.addEventListener('click', () => {
       document.getElementById('benchmark-form').reset();
       const prompts = document.getElementById('prompts-container');
-      [...prompts.children].slice(2).forEach(p => p.remove());
+      [...prompts.children].slice(1).forEach(p => p.remove());
+      const firstPrompt = prompts.querySelector('input');
+      if (firstPrompt) firstPrompt.value = 'Explain how database indexing optimizes search latency.';
       document.getElementById('preset-mock').click();
+      if (demoOnly) document.getElementById('endpoint-advisory-text').textContent = 'Public demo: fixed sample prompt; shared session history. Run locally for custom prompts and real models.';
       document.getElementById('arrival-mode').dispatchEvent(new Event('change'));
       document.getElementById('sweep-concurrency').value = '1, 2, 4';
       document.getElementById('sweep-repetitions').value = '2';
@@ -331,8 +334,12 @@ function initFormControls() {
   const form = document.getElementById('benchmark-form');
   if (form) {
     form.addEventListener('submit', handleBenchmarkSubmit);
-    form.addEventListener('input', updatePlan);
-    form.addEventListener('change', updatePlan);
+    const edited = () => {
+      document.getElementById('validation-banner').style.display = 'none';
+      updatePlan();
+    };
+    form.addEventListener('input', edited);
+    form.addEventListener('change', edited);
     form.addEventListener('click', () => setTimeout(updatePlan, 0));
     updatePlan();
   }
@@ -1158,7 +1165,7 @@ function renderFullAnalyticsView(summary, jobId) {
   if (linksContainer) {
     linksContainer.innerHTML = `
       <a class="artifact-chip" href="/api/experiments/${jobId}/artifacts/summary.json" target="_blank">📄 summary.json</a>
-      <a class="artifact-chip" href="/api/experiments/${jobId}/artifacts/config.yaml" target="_blank">⚙️ config.yaml</a>
+      <a class="artifact-chip" href="/api/experiments/${jobId}/artifacts/capacity.json" target="_blank">⚙️ capacity.json</a>
       <a class="artifact-chip" href="/api/experiments/${jobId}/artifacts/report.md" target="_blank">📝 report.md</a>
       <a class="artifact-chip" href="/api/experiments/${jobId}/logs" target="_blank">📋 execution.log</a>
     `;
@@ -1924,8 +1931,9 @@ async function initHealth() {
     demoOnly = Boolean(data.demo_only);
     if (demoOnly) {
       document.getElementById('preset-mock').click();
-      for (const id of ['preset-ollama','preset-vllm','target-base-url','target-api-key']) document.getElementById(id).disabled = true;
-      document.getElementById('endpoint-advisory-text').textContent = 'Public demo: built-in synthetic endpoint only. Run InferLoad locally to test an authorized real model.';
+      for (const id of ['preset-ollama','preset-vllm','target-base-url','target-api-key','btn-add-prompt']) document.getElementById(id).disabled = true;
+      document.querySelectorAll('#prompts-container input, #prompts-container button').forEach(el => el.disabled = true);
+      document.getElementById('endpoint-advisory-text').textContent = 'Public demo: built-in synthetic endpoint and fixed sample prompt only; history is shared for this server session. Run locally for authorized real models and custom prompts.';
     }
 
     // Header Status Pill

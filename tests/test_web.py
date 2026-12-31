@@ -379,3 +379,16 @@ def test_web_config_preserves_zero_and_canonical_fields():
     assert config.arrival.requests_per_second == 2.5
     assert slo.max_error_rate_pct == 0
     assert "/" not in config.experiment.name
+
+
+def test_hosted_demo_rejects_custom_prompts_and_old_artifacts(client, monkeypatch, tmp_path):
+    monkeypatch.setenv("INFERLOAD_DEMO_ONLY", "1")
+    monkeypatch.chdir(tmp_path)
+    historic = tmp_path / "results" / "experiment-old"
+    historic.mkdir(parents=True)
+    (historic / "summary.json").write_text("{}")
+    req = {"base_url": "/mock/v1", "model": "mock-llama3-8b", "prompts": ["custom"]}
+    assert not client.post("/api/validate", json=req).json()["valid"]
+    assert client.get("/api/history/experiment-old").status_code == 404
+    assert client.get("/api/experiments/experiment-old/artifacts/summary.json").status_code == 404
+    assert client.get("/api/history").json() == []

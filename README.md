@@ -32,7 +32,7 @@ latency against service-level objectives (SLOs).
 
 **Safety and interpretation:** Hosted demo mode (`INFERLOAD_DEMO_ONLY=1`,
 enabled for Render) accepts only the built-in mock endpoint, bounded trial
-sizes, and no external telemetry or API key. Do not expose the unrestricted
+sizes, a fixed public sample prompt, and no external telemetry or API key. Hosted history only includes completed mock runs from the current server session, never earlier local or custom artifacts. Do not expose the unrestricted
 local workbench on the public internet. Mock timings are synthetic and do
 not indicate real GPU performance. GPU/KV-cache utilization is not inferred
 from worker count. Original SLO evaluations are saved separately in

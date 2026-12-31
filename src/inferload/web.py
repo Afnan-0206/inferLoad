@@ -137,6 +137,8 @@ class ExperimentJobState(BaseModel):
 _jobs: dict[str, ExperimentJobState] = {}
 _jobs_lock = asyncio.Lock()
 _job_tasks: dict[str, asyncio.Task] = {}
+_demo_artifacts: set[Path] = set()
+DEMO_PROMPT = "Explain how database indexing optimizes search latency."
 
 _job_subscribers: dict[str, set[asyncio.Queue]] = {}
 _job_subscribers_lock = asyncio.Lock()
@@ -206,12 +208,14 @@ def _resolve_artifacts_dir(job_id: str) -> Path | None:
     """Resolve artifacts directory for either an active in-memory job or a historical run."""
     if job_id in _jobs and _jobs[job_id].artifacts_dir:
         p = Path(_jobs[job_id].artifacts_dir).resolve()
-        if p.is_dir():
+        if p.is_dir() and (not _demo_only() or p in _demo_artifacts):
             return p
 
     dir_name = job_id[len("historical-"):] if job_id.startswith("historical-") else job_id
     results_base = Path("results").resolve()
     cand = (results_base / dir_name).resolve()
+    if _demo_only() and cand not in _demo_artifacts:
+        return None
     if cand.name.startswith("experiment-") and cand.is_relative_to(results_base) and cand.is_dir():
         return cand
     return None
@@ -330,6 +334,8 @@ async def _run_experiment_task(
         _log("Trials complete. Evaluating SLO capacity compliance constraints...")
         capacity_res = analyze_capacity(exp_result, slo_config)
         (exp_dir / "capacity.json").write_text(capacity_res.model_dump_json(indent=2), encoding="utf-8")
+        if _demo_only():
+            _demo_artifacts.add(exp_dir.resolve())
 
         # Detect generated plots
         plots_dir = exp_dir / "plots"
@@ -458,6 +464,8 @@ def create_app() -> FastAPI:
             if (req.base_url != "/mock/v1" or req.model not in {"mock-llama3-8b", "mock-qwen2.5-7b"}
                 or req.api_key or req.telemetry_enabled or req.telemetry_url or req.output_dir != "results"):
                 errors.append("Hosted demo permits only built-in mock models; run locally for other targets or telemetry.")
+            if req.prompts != [DEMO_PROMPT]:
+                errors.append("Hosted demos use a fixed sample prompt. Run locally to use custom prompts.")
             if (len(req.concurrency) > 6 or any(c > 16 for c in req.concurrency)
                 or req.repetitions > 3 or req.requests_per_point > 20 or req.warmup_requests > 3
                 or req.max_tokens > 128 or req.timeout > 60 or len(req.prompts) > 8
@@ -612,6 +620,9 @@ def create_app() -> FastAPI:
         if req_copy.base_url.startswith("/"):
             req_copy.base_url = f"http://127.0.0.1:{port}{req_copy.base_url}"
 
+        if _demo_only():
+            req_copy.name = "shared-demo"
+            req_copy.description = "Shared synthetic benchmark using fixed public sample prompt"
         exp_config, slo_config = build_experiment_config(req_copy)
         job_id = f"job-{uuid.uuid4().hex[:8]}"
 
@@ -811,6 +822,8 @@ def create_app() -> FastAPI:
             if not exp_dir.is_dir() or not exp_dir.name.startswith("experiment-"):
                 continue
 
+            if _demo_only() and exp_dir.resolve() not in _demo_artifacts:
+                continue
             summary_file = exp_dir / "summary.json"
             if not summary_file.is_file():
                 continue
@@ -851,6 +864,8 @@ def create_app() -> FastAPI:
         if not exp_dir.name.startswith("experiment-") or not exp_dir.is_relative_to(p_res) or not exp_dir.is_dir():
             raise HTTPException(status_code=404, detail="Historical experiment directory not found.")
 
+        if _demo_only() and exp_dir not in _demo_artifacts:
+            raise HTTPException(status_code=404, detail="Demo experiment does not exist in this session.")
         summary_file = exp_dir / "summary.json"
         if not summary_file.is_file():
             raise HTTPException(status_code=404, detail="summary.json missing in historical experiment.")
