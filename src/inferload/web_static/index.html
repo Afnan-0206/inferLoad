@@ -92,7 +92,12 @@
           <p class="lab-kicker">Inference laboratory / Experiment setup</p>
           <h1 id="lab-intro-title">Measure how your model behaves under load.</h1>
           <p>Choose a target, workload and latency objective. Run the experiment, then review measured timings, failures and tested compliant points.</p>
-          <p class="lab-note"><strong>First time?</strong> Use the Demo Mock preset to see the complete workflow. Mock timings describe a synthetic server, not the performance of a real GPU or model.</p>
+          <div class="lab-guide">
+            <div><span>01 / Configure</span><strong>Choose a target</strong><small>Demo works without credentials. Real endpoints need authorized local access.</small></div>
+            <div><span>02 / Run</span><strong>Watch the sweep</strong><small>Increase simultaneous requests; monitor live trial progress and failures.</small></div>
+            <div><span>03 / Interpret</span><strong>Compare tested points</strong><small>Find the highest measured concurrency meeting your SLOs, not an unlimited capacity forecast.</small></div>
+          </div>
+          <div class="lab-demo"><button type="button" id="btn-load-demo">Load beginner demo →</button><span>Mock timings describe a synthetic server, not a real GPU or model. Never submit private prompts to a shared hosted demo.</span></div>
         </section>
         <form id="benchmark-form" class="mockup-form" autocomplete="off">
           <div class="new-benchmark-cards-grid">
@@ -329,6 +334,7 @@
                 <button type="button" class="btn-sidebar-subtle" id="btn-reset">Reset</button>
               </div>
 
+              <p id="experiment-plan" class="experiment-plan" aria-live="polite"></p>
               <button type="submit" class="btn-mockup-blue btn-action-large" id="btn-run">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
                 <span id="btn-run-text">Run Benchmark</span>
@@ -336,7 +342,7 @@
             </div>
 
             <!-- Feedback -->
-            <div id="validation-banner" class="banner-feedback" style="display: none;"></div>
+            <div aria-live="polite" id="validation-banner" class="banner-feedback" style="display: none;"></div>
 
           </div>
         </form>
@@ -466,6 +472,7 @@
 
       <!-- State B: Active Results Deck (Visible after real experiment completes) -->
       <div class="results-active-deck" id="results-active-deck" style="display: none;">
+        <p class="result-provenance" id="result-provenance"></p>
         
         <!-- 1. Executive Capacity Planner Card -->
         <div class="mockup-capacity-card" id="capacity-hero">
@@ -480,7 +487,7 @@
             <span class="capacity-statement">Highest Observed Compliant Tested Concurrency:</span>
             <span class="capacity-number-badge" id="hero-capacity-value">—</span>
           </div>
-          <p class="capacity-summary-subtext" id="hero-capacity-subtext">Maximum tested concurrency level where all repetitions met defined SLO gates.</p>
+          <p class="capacity-summary-subtext" id="hero-capacity-subtext">Highest observed tested concurrency that meets configured SLO thresholds.</p>
         </div>
 
         <!-- 2. The 4 Primary KPI Summary Cards -->
@@ -544,7 +551,7 @@
             <div class="chart-card-header">
               <span class="chart-card-title">Concurrency vs Total Latency (p50, p95, p99)</span>
               <div class="chart-card-actions">
-                <button type="button" class="btn-overlay-toggle" id="btn-toggle-kv-overlay" title="Overlay GPU KV-Cache Memory % on latency curve">
+                <button type="button" class="btn-overlay-toggle" id="btn-toggle-kv-overlay" title="No measured per-point GPU telemetry" disabled>
                   <span class="telemetry-sparkle">◆</span>
                   <span>KV-Cache %</span>
                   <span class="badge-mini" id="badge-kv-overlay">OFF</span>
@@ -571,7 +578,7 @@
           <!-- Curve 3: Throughput -->
           <div class="mockup-chart-card" id="card-plot-throughput" data-metric="throughput">
             <div class="chart-card-header">
-              <span class="chart-card-title">Throughput (req/s &amp; tok/s)</span>
+              <span class="chart-card-title">Throughput (req/s)</span>
               <div class="chart-card-actions">
                 <button type="button" class="chart-toggle-btn active" data-chart="throughput" data-mode="canvas">Vector</button>
                 <button type="button" class="chart-toggle-btn" data-chart="throughput" data-mode="img">PNG</button>
@@ -585,8 +592,8 @@
               <div class="chart-tooltip" id="tooltip-plot-throughput"></div>
             </div>
             <div class="chart-mockup-legend">
-              <span class="legend-item"><span class="legend-line" style="background: #10b981;"></span>Throughput (req/s &amp; tok/s)</span>
-              <span class="legend-item"><span class="legend-line" style="background: #38bdf8;"></span>(req/s &amp; tok/s)</span>
+              <span class="legend-item"><span class="legend-line" style="background: #10b981;"></span>Throughput (req/s)</span>
+
             </div>
           </div>
 

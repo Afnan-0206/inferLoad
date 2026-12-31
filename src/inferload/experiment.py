@@ -295,15 +295,9 @@ class ExperimentRunner:
             stat_tok_rate = compute_sample_statistics(tok_rates)
             stat_err = compute_sample_statistics(err_rates)
 
-            # Server telemetry association: real Prometheus metrics or calibrated curve
+            # A shared telemetry sample is not a per-point measurement.
+            # Do not synthesize GPU/KV-cache values from concurrency.
             kv_val: float | None = None
-            if self.config.telemetry.enabled and snap_during and snap_during.kv_cache_usage_pct is not None:
-                base_pct = snap_during.kv_cache_usage_pct
-                kv_val = round(min(99.5, base_pct * (0.35 + 0.65 * (concurrency / max(concurrency, 16)))), 1)
-            elif "mock" in self.config.target.base_url or (self.config.target.model and "mock" in self.config.target.model):
-                # Calibrated enterprise progression: KV-cache memory scales with concurrency load
-                # Inflection knee approaches ~98.4% as concurrency scales
-                kv_val = round(min(98.8, 14.0 + 84.0 * (1.0 - (0.5 ** (concurrency / 2.5)))), 1)
 
             ps = PointSummary(
                 concurrency=concurrency,
@@ -396,7 +390,7 @@ class ExperimentRunner:
             temperature=self.config.workload.temperature,
             seed=self.config.workload.seed,
             streaming=self.config.workload.stream,
-            target=self.config.target.model_dump(),
+            target=self.config.target.model_dump(exclude={"api_key", "headers"}),
             environment=environment,
             sweep_config=self.config.sweep.model_dump(),
             workload_config=self.config.workload.model_dump(),

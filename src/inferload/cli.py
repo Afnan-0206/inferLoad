@@ -329,6 +329,8 @@ def web(
     console.print(f"Running at: [bold cyan]http://{host}:{port}[/bold cyan]\n")
     console.print("[dim]Press Ctrl+C to terminate the web server.[/dim]\n")
 
+    import os
+    os.environ["PORT"] = str(port)
     uvicorn.run(fastapi_app, host=host, port=port, log_level="info")
 
 

@@ -125,7 +125,7 @@ class BenchmarkRunner:
                 seed=self.config.workload.seed,
                 streaming=self.config.workload.stream,
                 environment=environment,
-                target=self.config.target.model_dump(),
+                target=self.config.target.model_dump(exclude={"api_key", "headers"}),
                 workload=self.config.workload.model_dump(),
                 execution=self.config.execution.model_dump(),
                 arrival=self.config.arrival.model_dump(),
