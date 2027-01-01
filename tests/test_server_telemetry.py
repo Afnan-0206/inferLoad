@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import pytest
+import httpx
 import yaml
 
 from inferload.config import BenchmarkConfig, TelemetryConfig
@@ -115,16 +116,20 @@ def test_unknown_and_missing_metrics() -> None:
 @pytest.mark.asyncio
 async def test_telemetry_unavailable_handling() -> None:
     """Verify that attempting to poll an unreachable telemetry endpoint fails safely without crashing."""
-    # Port 65534 on localhost is unreachable
-    collector = ServerTelemetryCollector(
-        metrics_url="http://127.0.0.1:65534/metrics",
-        enabled=True,
-        timeout_seconds=0.5,
-    )
-    snapshot = await collector.capture_snapshot()
+    def unavailable(request):
+        raise httpx.ConnectError("offline by design", request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(unavailable)) as client:
+        collector = ServerTelemetryCollector(
+            metrics_url="http://fixture.invalid/metrics",
+            enabled=True,
+            timeout_seconds=0.5,
+            http_client=client,
+        )
+        snapshot = await collector.capture_snapshot()
     assert snapshot.available is False
     assert snapshot.error_message is not None
-    assert "Failed to fetch telemetry" in snapshot.error_message or "Connect" in snapshot.error_message
+    assert "offline by design" in snapshot.error_message
 
 
 @pytest.mark.asyncio

@@ -5,13 +5,31 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import pytest
+import httpx
 from starlette.testclient import TestClient
 
 from inferload.web import app, _jobs, ExperimentJobState, JobStatus
 
 
 @pytest.fixture
-def client() -> TestClient:
+def probe_transport(monkeypatch):
+    """No web reachability test contacts an actual provider or local daemon."""
+    def handler(request):
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": "fixture-model"}]})
+        if request.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": []})
+        raise httpx.ConnectError("fixture unreachable", request=request)
+
+    transport = httpx.MockTransport(handler)
+    original = httpx.AsyncClient
+    monkeypatch.setattr("inferload.web.httpx.AsyncClient",
+                        lambda **kwargs: original(transport=transport, **kwargs))
+    return transport
+
+
+@pytest.fixture
+def client(probe_transport) -> TestClient:
     return TestClient(app)
 
 
@@ -22,7 +40,7 @@ def test_web_health_endpoint(client: TestClient) -> None:
     assert data["status"] == "ok"
     assert "inferload_version" in data
     assert "environment" in data
-    assert "ollama" in data
+    assert data["ollama"] == {"available": True, "models": ["fixture-model"]}
     assert "os_system" in data["environment"]
 
 
@@ -56,6 +74,7 @@ def test_web_validate_valid_config(client: TestClient) -> None:
     data = resp.json()
     assert data["valid"] is True
     assert data["errors"] == []
+    assert data["endpoint_reachable"] is True
 
 
 def test_web_validate_invalid_config(client: TestClient) -> None:
@@ -392,3 +411,17 @@ def test_hosted_demo_rejects_custom_prompts_and_old_artifacts(client, monkeypatc
     assert client.get("/api/history/experiment-old").status_code == 404
     assert client.get("/api/experiments/experiment-old/artifacts/summary.json").status_code == 404
     assert client.get("/api/history").json() == []
+
+
+def test_web_validate_unreachable_target(client, probe_transport, monkeypatch):
+    """Connection failures change reachability, not configuration validity."""
+    def unavailable(request):
+        raise httpx.ConnectError("offline by design", request=request)
+    monkeypatch.setattr(probe_transport, "handler", unavailable)
+    response = client.post("/api/validate", json={
+        "base_url": "http://fixture.invalid/v1", "model": "test"
+    })
+    assert response.status_code == 200
+    assert response.json()["valid"] is True
+    assert response.json()["endpoint_reachable"] is False
+    assert "ConnectError" in response.json()["endpoint_detail"]
