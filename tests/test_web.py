@@ -349,3 +349,46 @@ def test_web_benchmark_number_defaults_satisfy_native_constraints(client: TestCl
             step = Decimal(attrs.get("step", "1"))
             base = minimum if "min" in attrs else value
             assert (value - base) % step == 0, input_id
+
+
+def test_hosted_demo_refuses_external_target_before_network(client, monkeypatch):
+    monkeypatch.setenv("INFERLOAD_DEMO_ONLY", "1")
+    response = client.post("/api/validate", json={"base_url": "https://example.invalid/v1"})
+    assert response.status_code == 200
+    assert not response.json()["valid"]
+    assert client.post("/api/experiments", json={"base_url": "https://example.invalid/v1"}).status_code == 400
+    assert client.post("/api/telemetry/test", json={"metrics_url": "https://example.invalid"}).status_code == 403
+    assert client.get("/api/history", params={"results_dir": ".."}).status_code == 403
+
+
+def test_web_duplicate_concurrency_and_invalid_open_loop(client):
+    response = client.post("/api/validate", json={"concurrency": [1, 1], "arrival_mode": "rate", "requests_per_second": 0})
+    assert not response.json()["valid"]
+    assert len(response.json()["errors"]) >= 2
+
+
+def test_web_config_preserves_zero_and_canonical_fields():
+    from inferload.web import WebBenchmarkRequest, build_experiment_config
+    req = WebBenchmarkRequest(base_url="http://localhost:8000/mock/v1", model="family/model",
+                              name="family/model", warmup_requests=0, timeout=15,
+                              arrival_mode="rate", requests_per_second=2.5,
+                              slo={"max_error_rate_pct": 0})
+    config, slo = build_experiment_config(req)
+    assert config.execution.warmup_requests == 0
+    assert config.target.timeout == 15
+    assert config.arrival.requests_per_second == 2.5
+    assert slo.max_error_rate_pct == 0
+    assert "/" not in config.experiment.name
+
+
+def test_hosted_demo_rejects_custom_prompts_and_old_artifacts(client, monkeypatch, tmp_path):
+    monkeypatch.setenv("INFERLOAD_DEMO_ONLY", "1")
+    monkeypatch.chdir(tmp_path)
+    historic = tmp_path / "results" / "experiment-old"
+    historic.mkdir(parents=True)
+    (historic / "summary.json").write_text("{}")
+    req = {"base_url": "/mock/v1", "model": "mock-llama3-8b", "prompts": ["custom"]}
+    assert not client.post("/api/validate", json=req).json()["valid"]
+    assert client.get("/api/history/experiment-old").status_code == 404
+    assert client.get("/api/experiments/experiment-old/artifacts/summary.json").status_code == 404
+    assert client.get("/api/history").json() == []

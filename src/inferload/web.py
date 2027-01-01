@@ -14,6 +14,8 @@ import json
 import logging
 import hmac
 import os
+import re
+from urllib.parse import urlsplit
 from pathlib import Path
 import time
 from typing import Any, AsyncGenerator
@@ -56,6 +58,7 @@ class JobStatus(str, Enum):
     RUNNING = "running"
     COMPLETED = "completed"
     FAILED = "failed"
+    CANCELLED = "cancelled"
 
 
 class WebBenchmarkRequest(BaseModel):
@@ -133,6 +136,9 @@ class ExperimentJobState(BaseModel):
 # In-memory job repository & event subscriber channels
 _jobs: dict[str, ExperimentJobState] = {}
 _jobs_lock = asyncio.Lock()
+_job_tasks: dict[str, asyncio.Task] = {}
+_demo_artifacts: set[Path] = set()
+DEMO_PROMPT = "Explain how database indexing optimizes search latency."
 
 _job_subscribers: dict[str, set[asyncio.Queue]] = {}
 _job_subscribers_lock = asyncio.Lock()
@@ -202,22 +208,35 @@ def _resolve_artifacts_dir(job_id: str) -> Path | None:
     """Resolve artifacts directory for either an active in-memory job or a historical run."""
     if job_id in _jobs and _jobs[job_id].artifacts_dir:
         p = Path(_jobs[job_id].artifacts_dir).resolve()
-        if p.is_dir():
+        if p.is_dir() and (not _demo_only() or p in _demo_artifacts):
             return p
 
     dir_name = job_id[len("historical-"):] if job_id.startswith("historical-") else job_id
     results_base = Path("results").resolve()
     cand = (results_base / dir_name).resolve()
-    if cand.is_relative_to(results_base) and cand.is_dir():
+    if _demo_only() and cand not in _demo_artifacts:
+        return None
+    if cand.name.startswith("experiment-") and cand.is_relative_to(results_base) and cand.is_dir():
         return cand
     return None
+
+
+def _demo_only() -> bool:
+    return any(os.environ.get(key, "").lower() in {"1", "true", "yes"} for key in (
+        "INFERLOAD_DEMO_ONLY", "RENDER", "VERCEL"
+    ))
+
+
+def _saved_capacity(exp_dir: Path) -> dict[str, Any] | None:
+    path = exp_dir / "capacity.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
 
 
 def build_experiment_config(req: WebBenchmarkRequest) -> tuple[ExperimentConfig, SLOConfig]:
     """Convert web request into canonical ExperimentConfig and SLOConfig instances."""
     exp_cfg = ExperimentConfig(
         experiment=ExperimentMeta(
-            name=req.name.strip() or "web-sweep",
+            name=re.sub(r"[^a-zA-Z0-9_.-]+", "-", req.name).strip(".-")[:80] or "web-sweep",
             description=req.description,
             output_dir=req.output_dir,
         ),
@@ -274,8 +293,9 @@ async def _run_experiment_task(
 
     try:
         async with _jobs_lock:
-            if job_id not in _jobs:
+            if job_id not in _jobs or _jobs[job_id].status == JobStatus.CANCELLED:
                 return
+            _job_tasks[job_id] = asyncio.current_task()
             _jobs[job_id].status = JobStatus.RUNNING
             _jobs[job_id].start_time = time.time()
             _log(f"Benchmark job started. Target: {exp_config.target.base_url} (Model: {exp_config.target.model})")
@@ -313,6 +333,9 @@ async def _run_experiment_task(
         exp_result, exp_dir = await runner.run(progress_callback=on_progress)
         _log("Trials complete. Evaluating SLO capacity compliance constraints...")
         capacity_res = analyze_capacity(exp_result, slo_config)
+        (exp_dir / "capacity.json").write_text(capacity_res.model_dump_json(indent=2), encoding="utf-8")
+        if _demo_only():
+            _demo_artifacts.add(exp_dir.resolve())
 
         # Detect generated plots
         plots_dir = exp_dir / "plots"
@@ -337,6 +360,11 @@ async def _run_experiment_task(
             "type": "completed",
             "job": _jobs[job_id].model_dump(),
         })
+    except asyncio.CancelledError:
+        job = _jobs[job_id]
+        job.status = JobStatus.CANCELLED
+        job.error = "Benchmark cancelled; partial results are not a capacity assessment."
+        await _broadcast_job_event(job_id, {"type": "cancelled", "error": job.error})
     except Exception as exc:
         logger.exception("Experiment job %s failed", job_id)
         _log(f"Experiment failed: {exc}")
@@ -351,6 +379,8 @@ async def _run_experiment_task(
             "error": str(exc),
             "elapsed_seconds": _jobs[job_id].elapsed_seconds,
         })
+    finally:
+        _job_tasks.pop(job_id, None)
 
 
 def create_app() -> FastAPI:
@@ -387,6 +417,8 @@ def create_app() -> FastAPI:
         # Check local Ollama endpoint
         ollama_status = {"available": False, "models": []}
         try:
+            if _demo_only():
+                raise RuntimeError("Demo mode")
             async with httpx.AsyncClient(timeout=1.5) as client:
                 resp = await client.get("http://127.0.0.1:11434/api/tags")
                 if resp.status_code == 200:
@@ -401,6 +433,7 @@ def create_app() -> FastAPI:
             "inferload_version": __version__,
             "environment": env.model_dump(),
             "ollama": ollama_status,
+            "demo_only": _demo_only(),
         }
 
     async def _do_validate_configuration(req: WebBenchmarkRequest) -> dict[str, Any]:
@@ -410,6 +443,34 @@ def create_app() -> FastAPI:
         if not req.base_url or not (req.base_url.startswith(("http://", "https://", "/"))):
             errors.append("Target endpoint must be a valid HTTP/HTTPS URL or local path (e.g. http://127.0.0.1:11434/v1 or /mock/v1).")
 
+        try:
+            parsed = urlsplit(req.base_url)
+            if req.base_url != "/mock/v1" and (
+                parsed.scheme not in {"http", "https"} or not parsed.hostname
+                or parsed.username or parsed.password or parsed.query or parsed.fragment
+            ):
+                errors.append("Use /mock/v1 or an HTTP(S) base URL without credentials, query or fragment.")
+        except ValueError:
+            errors.append("Malformed endpoint URL.")
+        if len(set(req.concurrency)) != len(req.concurrency):
+            errors.append("Concurrency levels must be unique.")
+        if req.timeout <= 0 or req.warmup_requests < 0 or req.max_tokens < 1:
+            errors.append("Timeout and max tokens must be positive; warmup cannot be negative.")
+        if req.arrival_mode == "rate" and (req.requests_per_second is None or req.requests_per_second <= 0):
+            errors.append("Open-loop request rate must be positive.")
+        if req.output_dir != "results":
+            errors.append("Web experiments write to the results directory only.")
+        if _demo_only():
+            if (req.base_url != "/mock/v1" or req.model not in {"mock-llama3-8b", "mock-qwen2.5-7b"}
+                or req.api_key or req.telemetry_enabled or req.telemetry_url or req.output_dir != "results"):
+                errors.append("Hosted demo permits only built-in mock models; run locally for other targets or telemetry.")
+            if req.prompts != [DEMO_PROMPT]:
+                errors.append("Hosted demos use a fixed sample prompt. Run locally to use custom prompts.")
+            if (len(req.concurrency) > 6 or any(c > 16 for c in req.concurrency)
+                or req.repetitions > 3 or req.requests_per_point > 20 or req.warmup_requests > 3
+                or req.max_tokens > 128 or req.timeout > 60 or len(req.prompts) > 8
+                or sum(len(p) for p in req.prompts) > 4000):
+                errors.append("Hosted demo limits: 6 levels, 16 workers, 3 repetitions/warmups, 20 requests per point, 128 tokens, 60s timeout, 8 short prompts.")
         # Resolve relative URLs like /mock/v1 to local server address if relative
         port = os.environ.get("PORT", "8000")
         effective_base_url = req.base_url
@@ -512,6 +573,8 @@ def create_app() -> FastAPI:
         _auth: dict[str, Any] = Depends(require_auth),
     ) -> dict[str, Any]:
         """Test reachability and scrapability of a Prometheus telemetry endpoint."""
+        if _demo_only():
+            raise HTTPException(status_code=403, detail="Telemetry is available in local mode only.")
         body = await request.json()
         metrics_url = body.get("metrics_url", "").strip()
         if not metrics_url or not metrics_url.startswith(("http://", "https://")):
@@ -557,6 +620,9 @@ def create_app() -> FastAPI:
         if req_copy.base_url.startswith("/"):
             req_copy.base_url = f"http://127.0.0.1:{port}{req_copy.base_url}"
 
+        if _demo_only():
+            req_copy.name = "shared-demo"
+            req_copy.description = "Shared synthetic benchmark using fixed public sample prompt"
         exp_config, slo_config = build_experiment_config(req_copy)
         job_id = f"job-{uuid.uuid4().hex[:8]}"
 
@@ -567,6 +633,8 @@ def create_app() -> FastAPI:
         )
 
         async with _jobs_lock:
+            if _demo_only() and any(j.status in (JobStatus.PENDING, JobStatus.RUNNING) for j in _jobs.values()):
+                raise HTTPException(status_code=429, detail="Demo is busy; try again after the current experiment.")
             _jobs[job_id] = job_state
 
         background_tasks.add_task(_run_experiment_task, job_id, exp_config, slo_config)
@@ -576,6 +644,22 @@ def create_app() -> FastAPI:
             "status": "pending",
             "message": "Benchmark experiment accepted and queued for execution.",
         }
+
+    @app.post("/api/experiments/{job_id}/cancel")
+    async def cancel_experiment(job_id: str, _auth: dict[str, Any] = Depends(require_auth)) -> dict[str, Any]:
+        async with _jobs_lock:
+            job = _jobs.get(job_id)
+            if job is None:
+                raise HTTPException(status_code=404, detail="Experiment not found.")
+            if job.status not in (JobStatus.PENDING, JobStatus.RUNNING):
+                raise HTTPException(status_code=409, detail="Experiment is already finished.")
+            task = _job_tasks.get(job_id)
+            if task:
+                task.cancel()
+            job.status = JobStatus.CANCELLED
+            job.error = "Benchmark cancelled; no capacity verdict."
+        await _broadcast_job_event(job_id, {"type": "cancelled", "error": job.error})
+        return {"status": "cancelled"}
 
     @app.websocket("/ws/experiments/{job_id}")
     async def experiment_websocket(websocket: WebSocket, job_id: str) -> None:
@@ -593,7 +677,7 @@ def create_app() -> FastAPI:
             "job": job.model_dump(),
         })
 
-        if job.status in (JobStatus.COMPLETED, JobStatus.FAILED):
+        if job.status in (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED):
             await websocket.close()
             return
 
@@ -603,7 +687,7 @@ def create_app() -> FastAPI:
                 try:
                     event = await asyncio.wait_for(queue.get(), timeout=15.0)
                     await websocket.send_json(event)
-                    if event.get("type") in ("completed", "failed"):
+                    if event.get("type") in ("completed", "failed", "cancelled"):
                         break
                 except asyncio.TimeoutError:
                     # Keep-alive heartbeat
@@ -628,7 +712,7 @@ def create_app() -> FastAPI:
         async def event_generator() -> AsyncGenerator[str, None]:
             job = _jobs[job_id]
             yield f"data: {json.dumps({'type': 'initial_state', 'job': job.model_dump()})}\n\n"
-            if job.status in (JobStatus.COMPLETED, JobStatus.FAILED):
+            if job.status in (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED):
                 return
 
             queue = await _register_subscriber(job_id)
@@ -637,7 +721,7 @@ def create_app() -> FastAPI:
                     try:
                         event = await asyncio.wait_for(queue.get(), timeout=15.0)
                         yield f"data: {json.dumps(event)}\n\n"
-                        if event.get("type") in ("completed", "failed"):
+                        if event.get("type") in ("completed", "failed", "cancelled"):
                             break
                     except asyncio.TimeoutError:
                         yield ": keepalive\n\n"
@@ -727,6 +811,8 @@ def create_app() -> FastAPI:
     @app.get("/api/history")
     async def list_experiment_history(results_dir: str = "results") -> list[dict[str, Any]]:
         """Scan the results directory for historical experiments and return summary descriptors."""
+        if results_dir != "results":
+            raise HTTPException(status_code=403, detail="Custom results paths are not available through the web API.")
         p_res = Path(results_dir)
         if not p_res.is_dir():
             return []
@@ -736,6 +822,8 @@ def create_app() -> FastAPI:
             if not exp_dir.is_dir() or not exp_dir.name.startswith("experiment-"):
                 continue
 
+            if _demo_only() and exp_dir.resolve() not in _demo_artifacts:
+                continue
             summary_file = exp_dir / "summary.json"
             if not summary_file.is_file():
                 continue
@@ -744,9 +832,7 @@ def create_app() -> FastAPI:
                 data = json.loads(summary_file.read_text(encoding="utf-8"))
                 exp_res = ExperimentResult.model_validate(data)
 
-                # Default reference SLO assessment
-                ref_slo = SLOConfig(max_ttft_p95_ms=1000.0, max_total_latency_p95_ms=2500.0, max_error_rate_pct=1.0, min_throughput_req_per_sec=1.0)
-                cap = analyze_capacity(exp_res, ref_slo)
+                cap = _saved_capacity(exp_dir)
 
                 history.append({
                     "experiment_id": exp_res.experiment_id,
@@ -757,7 +843,7 @@ def create_app() -> FastAPI:
                     "concurrency_levels": exp_res.concurrency_levels,
                     "repetitions": exp_res.repetitions,
                     "requests_per_point": exp_res.requests_per_point,
-                    "highest_compliant_concurrency": cap.highest_compliant_concurrency,
+                    "highest_compliant_concurrency": cap.get("highest_compliant_concurrency") if cap else None,
                     "dir_name": exp_dir.name,
                 })
             except Exception:
@@ -770,12 +856,16 @@ def create_app() -> FastAPI:
     @app.get("/api/history/{dir_name}")
     async def get_historical_experiment(dir_name: str, results_dir: str = "results") -> dict[str, Any]:
         """Load and return an existing historical experiment from results directory."""
+        if results_dir != "results":
+            raise HTTPException(status_code=403, detail="Custom results paths are not available through the web API.")
         p_res = Path(results_dir).resolve()
         exp_dir = (p_res / dir_name).resolve()
 
-        if not exp_dir.is_relative_to(p_res) or not exp_dir.is_dir():
+        if not exp_dir.name.startswith("experiment-") or not exp_dir.is_relative_to(p_res) or not exp_dir.is_dir():
             raise HTTPException(status_code=404, detail="Historical experiment directory not found.")
 
+        if _demo_only() and exp_dir not in _demo_artifacts:
+            raise HTTPException(status_code=404, detail="Demo experiment does not exist in this session.")
         summary_file = exp_dir / "summary.json"
         if not summary_file.is_file():
             raise HTTPException(status_code=404, detail="summary.json missing in historical experiment.")
@@ -783,8 +873,7 @@ def create_app() -> FastAPI:
         try:
             data = json.loads(summary_file.read_text(encoding="utf-8"))
             exp_res = ExperimentResult.model_validate(data)
-            ref_slo = SLOConfig(max_ttft_p95_ms=1000.0, max_total_latency_p95_ms=2500.0, max_error_rate_pct=1.0, min_throughput_req_per_sec=1.0)
-            cap = analyze_capacity(exp_res, ref_slo)
+            cap = _saved_capacity(exp_dir)
 
             plots_dir = exp_dir / "plots"
             plot_names = [p.name for p in sorted(plots_dir.glob("*.png"))] if plots_dir.is_dir() else []
@@ -796,7 +885,7 @@ def create_app() -> FastAPI:
                 "experiment_id": exp_res.experiment_id,
                 "artifacts_dir": str(exp_dir),
                 "result": exp_res.model_dump(mode="json"),
-                "capacity": cap.model_dump(mode="json"),
+                "capacity": cap,
                 "plots": plot_names,
                 "report_markdown": report_md,
             }

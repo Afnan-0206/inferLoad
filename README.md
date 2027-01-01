@@ -6,6 +6,40 @@ This is a single-host benchmark laboratory, not a chatbot, production load balan
 
 [Hosted demonstration](https://inferload.onrender.com/) · [Architecture](docs/architecture.md) · [Measurement methodology](docs/methodology.md)
 
+## First browser benchmark: start here
+
+InferLoad measures **client-observed** inference performance for an OpenAI-compatible
+endpoint. It runs a sweep of concurrent workers, repeats trials, and compares
+observed request throughput, error rate, time to first token (TTFT), and total
+latency against service-level objectives (SLOs).
+
+1. Install from a cloned repository with `python -m pip install -e .`.
+2. Start `inferload web --host 127.0.0.1 --port 8000` and open
+   http://127.0.0.1:8000.
+3. Select **Load beginner demo**, then review the planned trial/request totals.
+   The default configuration uses 1, 2, and 4 workers, 2 repetitions and 5
+   measured requests per trial. Run without a model or API key.
+4. Open Results after completion. A compliant concurrency is the highest
+   **tested** point that meets the configured aggregate SLOs; it is not a
+   guaranteed maximum or a prediction at higher load. TTFT requires streaming;
+   missing measurements are not zeros. A tiny smoke run is not adequate for
+   reliable tail-latency estimates. Inspect individual points and the report
+   before making decisions.
+5. For a real experiment, run locally against an endpoint you own or are
+   authorized to load-test. Select the Ollama/vLLM preset or enter its base URL,
+   configure a representative prompt set, and start small. An endpoint
+   reachability check does not guarantee credential or model access.
+
+**Safety and interpretation:** Hosted demo mode (`INFERLOAD_DEMO_ONLY=1`,
+enabled for Render) accepts only the built-in mock endpoint, bounded trial
+sizes, a fixed public sample prompt, and no external telemetry or API key. Hosted history only includes completed mock runs from the current server session, never earlier local or custom artifacts. Do not expose the unrestricted
+local workbench on the public internet. Mock timings are synthetic and do
+not indicate real GPU performance. GPU/KV-cache utilization is not inferred
+from worker count. Original SLO evaluations are saved separately in
+`capacity.json`; older results without that file show unknown compliance.
+Credentials are excluded from newly generated result metadata. Never upload
+old result artifacts or confidential prompts without reviewing them first.
+
 ## Choose your first experiment
 
 | I want to… | Start here |

@@ -12,6 +12,7 @@ let discoveredModels = [];
 let cachedHistory = [];
 let inferloadAuthToken = localStorage.getItem('inferload_token') || '';
 let stateOverlayKVCache = false;
+let demoOnly = false;
 
 function getAuthHeaders(extraHeaders = {}) {
   const headers = { 'Content-Type': 'application/json', ...extraHeaders };
@@ -304,12 +305,21 @@ function initFormControls() {
   const resetBtn = document.getElementById('btn-reset');
   if (resetBtn) {
     resetBtn.addEventListener('click', () => {
-      document.getElementById('target-base-url').value = '/mock/v1';
-      document.getElementById('target-model').value = 'mock-llama3-8b';
+      document.getElementById('benchmark-form').reset();
+      const prompts = document.getElementById('prompts-container');
+      [...prompts.children].slice(1).forEach(p => p.remove());
+      const firstPrompt = prompts.querySelector('input');
+      if (firstPrompt) firstPrompt.value = 'Explain how database indexing optimizes search latency.';
+      document.getElementById('preset-mock').click();
+      if (demoOnly) document.getElementById('endpoint-advisory-text').textContent = 'Public demo: fixed sample prompt; shared session history. Run locally for custom prompts and real models.';
+      document.getElementById('arrival-mode').dispatchEvent(new Event('change'));
       document.getElementById('sweep-concurrency').value = '1, 2, 4';
       document.getElementById('sweep-repetitions').value = '2';
       document.getElementById('sweep-requests').value = '5';
-      document.getElementById('header-endpoint-label').textContent = '/mock/v1';
+      const endpointLabel = document.getElementById('header-endpoint-label');
+      if (endpointLabel) endpointLabel.textContent = '/mock/v1';
+      updatePlan();
+      document.getElementById('validation-banner').style.display = 'none';
       showToast('Form reset to default parameters');
     });
   }
@@ -324,8 +334,24 @@ function initFormControls() {
   const form = document.getElementById('benchmark-form');
   if (form) {
     form.addEventListener('submit', handleBenchmarkSubmit);
+    const edited = () => {
+      document.getElementById('validation-banner').style.display = 'none';
+      updatePlan();
+    };
+    form.addEventListener('input', edited);
+    form.addEventListener('change', edited);
+    form.addEventListener('click', () => setTimeout(updatePlan, 0));
+    updatePlan();
   }
 
+  document.getElementById('btn-load-demo').addEventListener('click', () => {
+    resetBtn.click();
+    document.getElementById('btn-run').focus();
+  });
+  document.getElementById('btn-abort-job').addEventListener('click', async () => {
+    const res = await fetch('/api/experiments/' + currentJobId + '/cancel', {method:'POST',headers:getAuthHeaders()});
+    if (!res.ok) showToast('Could not cancel; check current benchmark status.');
+  });
   // Dismiss error card
   const dismissErrBtn = document.getElementById('btn-dismiss-error');
   if (dismissErrBtn) {
@@ -395,51 +421,49 @@ function getPromptsList() {
 /* ══════════════════════════════════════════════
    5. BENCHMARK PAYLOAD GENERATOR
    ══════════════════════════════════════════════ */
+function showValidation(message, valid = false) {
+  const banner = document.getElementById('validation-banner');
+  banner.className = 'banner-feedback ' + (valid ? 'valid' : 'invalid');
+  banner.textContent = message;
+  banner.style.display = 'block';
+}
 function buildPayload() {
-  const concRaw = document.getElementById('sweep-concurrency').value;
-  const concList = concRaw.split(',')
-    .map(s => parseInt(s.trim(), 10))
-    .filter(n => !isNaN(n) && n > 0);
-
-  let rawUrl = document.getElementById('target-base-url').value.trim();
-  if (!rawUrl) {
-    rawUrl = '/mock/v1';
-  }
-
-  const modelVal = document.getElementById('target-model').value.trim() || 'mock-llama3-8b';
-  const nameVal = `${modelVal}-sweep`;
-
-  const payload = {
-    name: nameVal,
-    base_url: rawUrl,
-    model: modelVal,
-    timeout_seconds: parseFloat(document.getElementById('target-timeout')?.value || 60),
-    concurrency: concList.length ? concList : [1, 2, 4],
-    repetitions: parseInt(document.getElementById('sweep-repetitions').value, 10) || 2,
-    requests_per_point: parseInt(document.getElementById('sweep-requests').value, 10) || 5,
-    warmup_requests: parseInt(document.getElementById('exec-warmup')?.value || 1, 10),
-    max_tokens: parseInt(document.getElementById('workload-max-tokens').value, 10) || 32,
-    temperature: parseFloat(document.getElementById('workload-temperature').value) || 0.0,
-    seed: parseInt(document.getElementById('workload-seed')?.value || 42, 10),
-    stream: document.getElementById('workload-stream').checked,
-    arrival_mode: document.getElementById('arrival-mode').value,
-    prompts: getPromptsList(),
-    slo: {
-      max_ttft_p95_ms: parseFloat(document.getElementById('slo-ttft').value) || 350.0,
-      max_total_latency_p95_ms: parseFloat(document.getElementById('slo-latency').value) || 1500.0,
-      min_throughput_req_per_sec: parseFloat(document.getElementById('slo-throughput').value) || 1.0,
-      max_error_rate_pct: parseFloat(document.getElementById('slo-error').value) || 1.0,
-    }
+  const value = id => document.getElementById(id).value.trim();
+  const number = id => {
+    const input = document.getElementById(id);
+    if (!input.value.trim() || !input.checkValidity() || !Number.isFinite(Number(input.value)))
+      throw new Error('Check the value for ' + (input.labels?.[0]?.textContent || id) + '.');
+    return Number(input.value);
   };
-
-  const apiKey = document.getElementById('target-api-key')?.value.trim();
-  if (apiKey) payload.api_key = apiKey;
-
-  if (payload.arrival_mode === 'rate') {
-    payload.arrival_rate_req_per_sec = parseFloat(document.getElementById('arrival-rate').value) || 2.0;
-  }
-
+  const raw = value('sweep-concurrency').split(',').map(v => v.trim());
+  if (raw.some(v => !/^[1-9][0-9]*$/.test(v) || !Number.isSafeInteger(Number(v))) || new Set(raw).size !== raw.length)
+    throw new Error('Concurrency must be a comma-separated list of distinct positive integers.');
+  const model = value('target-model'), base_url = value('target-base-url'), prompts = getPromptsList();
+  if (demoOnly && base_url !== '/mock/v1') throw new Error('Hosted demos use the built-in mock endpoint only.');
+  if (!model || !base_url || !prompts.length) throw new Error('Enter a target URL, model and at least one prompt.');
+  const payload = {
+    name: model + '-sweep', model, base_url, prompts,
+    timeout: number('target-timeout'), concurrency: raw.map(Number),
+    repetitions: number('sweep-repetitions'), requests_per_point: number('sweep-requests'),
+    warmup_requests: number('exec-warmup'), max_tokens: number('workload-max-tokens'),
+    temperature: number('workload-temperature'), seed: number('workload-seed'),
+    stream: document.getElementById('workload-stream').checked,
+    arrival_mode: value('arrival-mode'),
+    slo: { max_ttft_p95_ms: number('slo-ttft'), max_total_latency_p95_ms: number('slo-latency'),
+      min_throughput_req_per_sec: number('slo-throughput'), max_error_rate_pct: number('slo-error') }
+  };
+  if (value('target-api-key')) payload.api_key = value('target-api-key');
+  if (payload.arrival_mode === 'rate') payload.requests_per_second = number('arrival-rate');
   return payload;
+}
+function updatePlan() {
+  const plan = document.getElementById('experiment-plan');
+  if (!plan) return;
+  try {
+    const p = buildPayload(), trials = p.concurrency.length * p.repetitions;
+    plan.textContent = trials + ' trials · ' + trials * p.requests_per_point + ' measured requests · ' +
+      trials * p.warmup_requests + ' warm-ups (excluded from measurements).';
+  } catch (e) { plan.textContent = 'Complete the configuration to estimate your run.'; }
 }
 
 /* ══════════════════════════════════════════════
@@ -453,9 +477,8 @@ async function handlePreflightValidation() {
   valBtn.disabled = true;
   valBtn.innerHTML = 'Validating...';
 
-  const payload = buildPayload();
-
   try {
+    const payload = buildPayload();
     const res = await fetch('/api/validate', {
       method: 'POST',
       headers: getAuthHeaders(),
@@ -474,18 +497,10 @@ async function handlePreflightValidation() {
     const data = await res.json();
     banner.style.display = 'block';
 
-    if (data.valid) {
-      banner.className = 'banner-feedback valid';
-      banner.innerHTML = '<strong>Configuration Valid:</strong> Target URL, model parameters, concurrency sweep values, and SLO gates are correctly formatted and ready.';
-    } else {
-      banner.className = 'banner-feedback invalid';
-      const errorsHtml = (data.errors || []).map(e => `<li>${e}</li>`).join('');
-      banner.innerHTML = `<strong>Validation Failed:</strong><ul>${errorsHtml}</ul>`;
-    }
+    if (data.valid) showValidation('Configuration valid. ' + data.endpoint_detail + '. Reachability does not verify model access or credentials.', true);
+    else showValidation('Validation failed: ' + (data.errors || [data.detail || 'Server rejected configuration']).join('; '));
   } catch (err) {
-    banner.style.display = 'block';
-    banner.className = 'banner-feedback invalid';
-    banner.innerHTML = `<strong>Network Error:</strong> Could not connect to validation API: ${err.message}`;
+    showValidation(err.message);
   } finally {
     valBtn.disabled = false;
     valBtn.innerHTML = `
@@ -502,7 +517,9 @@ async function handleBenchmarkSubmit(e) {
   e.preventDefault();
 
   const runBtn = document.getElementById('btn-run');
-  const payload = buildPayload();
+  if (runBtn.disabled) return;
+  let payload;
+  try { payload = buildPayload(); } catch (err) { showValidation(err.message); return; }
 
   // Reset UI states
   const errCard = document.getElementById('error-card');
@@ -565,6 +582,7 @@ async function handleBenchmarkSubmit(e) {
 
     const data = await res.json();
     currentJobId = data.job_id;
+    document.getElementById("btn-abort-job").style.display = "inline-flex";
 
     startTimer();
     updateStepper('step-running');
@@ -692,7 +710,7 @@ function connectLiveExperimentStream(jobId) {
         stopTimer();
         updateStepper('step-complete');
         onBenchmarkSuccess(msg.job);
-      } else if (msg.job.status === 'failed') {
+      } else if (['failed','cancelled'].includes(msg.job.status)) {
         cleanup();
         stopTimer();
         onBenchmarkFailure(msg.job);
@@ -702,10 +720,10 @@ function connectLiveExperimentStream(jobId) {
       stopTimer();
       updateStepper('step-complete');
       onBenchmarkSuccess(msg.job);
-    } else if (msg.type === 'failed') {
+    } else if (['failed','cancelled'].includes(msg.type)) {
       cleanup();
       stopTimer();
-      onBenchmarkFailure({ error: msg.error });
+      onBenchmarkFailure({ error: msg.error, status: msg.type });
     }
   }
 }
@@ -734,6 +752,7 @@ async function pollJobStatus(jobId, cleanupCallback) {
     const res = await fetch(`/api/experiments/${jobId}`, {
       headers: getAuthHeaders(),
     });
+    if (res.status === 404) { if (cleanupCallback) cleanupCallback(); stopTimer(); onBenchmarkFailure({error:'Benchmark status not found; the server may have restarted.'}); return; }
     if (!res.ok) return;
 
     const data = await res.json();
@@ -744,7 +763,7 @@ async function pollJobStatus(jobId, cleanupCallback) {
       stopTimer();
       updateStepper('step-complete');
       onBenchmarkSuccess(data);
-    } else if (data.status === 'failed') {
+    } else if (['failed','cancelled'].includes(data.status)) {
       if (cleanupCallback) cleanupCallback();
       stopTimer();
       onBenchmarkFailure(data);
@@ -760,15 +779,15 @@ function updateExecutionHUD(data) {
   const trialsMeta = document.getElementById('progress-trials');
   const trialIdBadge = document.getElementById('progress-trial-id');
 
-  const total = data.total_trials || 1;
-  const completed = data.completed_trials || 0;
+  const total = data.progress_total || 1;
+  const completed = data.progress_current || 0;
   const pct = Math.min(100, Math.round((completed / total) * 100));
 
   if (barFill) barFill.style.width = `${pct}%`;
   if (trialsMeta) trialsMeta.textContent = `${completed} / ${total} trials completed (${pct}%)`;
 
-  if (data.current_trial_id) {
-    if (trialIdBadge) trialIdBadge.textContent = data.current_trial_id;
+  if (data.current_trial) {
+    if (trialIdBadge) trialIdBadge.textContent = data.current_trial;
   }
 
   if (data.status === 'running') {
@@ -784,7 +803,7 @@ async function pollLogs(jobId) {
   try {
     const res = await fetch(`/api/experiments/${jobId}/logs`);
     if (!res.ok) return;
-    const text = await res.text();
+    const text = (await res.json()).logs.join('\n');
     const screen = document.getElementById('terminal-output');
     if (screen && text.trim()) {
       screen.textContent = text;
@@ -851,6 +870,7 @@ function resetExecutionTelemetry() {
    8. BENCHMARK COMPLETION & DATA POPULATION
    ══════════════════════════════════════════════ */
 async function onBenchmarkSuccess(jobData) {
+  document.getElementById("btn-abort-job").style.display = "none";
   const runBtn = document.getElementById('btn-run');
   if (runBtn) {
     runBtn.disabled = false;
@@ -874,9 +894,9 @@ async function onBenchmarkSuccess(jobData) {
   showToast('Benchmark run completed successfully!');
 
   try {
-    const res = await fetch(`/api/experiments/${jobData.job_id}/artifacts/summary.json`);
-    if (!res.ok) return;
-    const summary = await res.json();
+    const summary = jobData.result;
+    if (!summary) throw new Error("Completed job did not return a summary. Check History.");
+    summary.capacity = jobData.capacity;
     activeExperimentData = { summary, job_id: jobData.job_id };
 
     // Reveal active results deck and hide empty state
@@ -892,11 +912,12 @@ async function onBenchmarkSuccess(jobData) {
     // Auto-transition to Results stage so user sees the capacity verdict & charts
     switchView('tab-results');
   } catch (err) {
-    appendLog(`[InferLoad Error] Failed to parse summary artifact: ${err.message}`);
+    onBenchmarkFailure({error: err.message});
   }
 }
 
 function onBenchmarkFailure(jobData) {
+  document.getElementById("btn-abort-job").style.display = "none";
   const runBtn = document.getElementById('btn-run');
   if (runBtn) {
     runBtn.disabled = false;
@@ -912,9 +933,10 @@ function onBenchmarkFailure(jobData) {
   const errCard = document.getElementById('error-card');
   if (errCard) {
     errCard.style.display = 'flex';
-    document.getElementById('error-card-msg').textContent = jobData.error_message || 'Benchmark worker exited with an error.';
+    document.getElementById('error-card-msg').textContent = jobData.error || 'Benchmark worker exited with an error.';
   }
-  appendLog(`[InferLoad Error] Benchmark failed: ${jobData.error_message || 'Unknown error'}`);
+  document.getElementById('execution-status-text').textContent = jobData.status === 'cancelled' ? 'Cancelled' : 'Failed';
+  appendLog(`[InferLoad Error] Benchmark ended: ${jobData.error || 'Unknown error'}`);
 }
 
 function renderStudioSummaryDrawer(summary) {
@@ -940,69 +962,22 @@ function renderStudioSummaryDrawer(summary) {
 }
 
 function extractNormalizedPoints(summary) {
-  let list = [];
-  if (Array.isArray(summary.points) && summary.points.length > 0) {
-    list = summary.points;
-  } else if (Array.isArray(summary.results) && summary.results.length > 0) {
-    list = summary.results;
-  } else if (Array.isArray(summary.slo_evaluation) && summary.slo_evaluation.length > 0) {
-    list = summary.slo_evaluation;
-  }
-
-  const numVal = (v) => {
-    if (v === null || v === undefined) return 0;
-    if (typeof v === 'number') return v;
-    if (typeof v === 'object') {
-      if (typeof v.mean === 'number') return v.mean;
-      if (typeof v.median === 'number') return v.median;
-    }
-    return 0;
-  };
-
-  return list.map(item => {
-    const c = item.concurrency || 1;
-    const reps = item.repetitions || (summary.sweep_config ? summary.sweep_config.repetitions : (summary.repetitions || 1));
-    const reqs = item.requests_per_point || item.total_requests || (summary.sweep_config ? summary.sweep_config.requests_per_point : (summary.requests_per_point || 10));
-
-    const ttft_p50 = numVal(item.ttft_p50) || numVal(item.ttft_ms_p50);
-    const ttft_p95 = numVal(item.ttft_p95) || numVal(item.ttft_ms_p95);
-    const ttft_p99 = numVal(item.ttft_p99) || numVal(item.ttft_ms_p99);
-
-    const lat_p50 = numVal(item.latency_p50) || numVal(item.total_latency_ms_p50);
-    const lat_p95 = numVal(item.latency_p95) || numVal(item.total_latency_ms_p95);
-    const lat_p99 = numVal(item.latency_p99) || numVal(item.total_latency_ms_p99);
-
-    const tput_req = numVal(item.throughput) || numVal(item.throughput_req_per_sec);
-    const tput_tok = numVal(item.tokens_per_second) || numVal(item.throughput_tokens_per_sec);
-
-    let err = numVal(item.error_rate);
-    if (item.error_rate_pct !== undefined) err = item.error_rate_pct;
-    else if (err <= 1.0 && err > 0) err = err * 100.0;
-
-    let comp = item.compliant !== undefined ? item.compliant : item.slo_compliant;
-    if (comp === undefined && summary.highest_compliant_concurrency !== undefined) {
-      if (summary.highest_compliant_concurrency === null) comp = false;
-      else comp = c <= summary.highest_compliant_concurrency;
-    }
-
-    return {
-      concurrency: c,
-      repetitions: reps,
-      requests: reqs,
-      ttft_p50,
-      ttft_p95,
-      ttft_p99,
-      lat_p50,
-      lat_p95,
-      lat_p99,
-      tput_req,
-      tput_tok,
-      error_rate_pct: err,
-      compliant: comp !== false,
-      violations: item.violations || []
+  const value = v => Number.isFinite(v) ? v : Number.isFinite(v?.mean) ? v.mean : null;
+  return (summary.points || []).map((p, i) => {
+    const assessed = summary.capacity?.tested_points?.[i];
+    const error = value(p.error_rate);
+    return { concurrency: p.concurrency, repetitions: p.repetitions, requests: p.requests_per_point,
+      ttft_p50: value(p.ttft_p50), ttft_p95: value(p.ttft_p95), ttft_p99: value(p.ttft_p99),
+      lat_p50: value(p.latency_p50), lat_p95: value(p.latency_p95), lat_p99: value(p.latency_p99),
+      tput_req: value(p.throughput), tput_tok: value(p.tokens_per_second),
+      error_rate_pct: error === null ? null : error * 100,
+      compliant: assessed?.concurrency === p.concurrency ? assessed.compliant : null,
+      violations: assessed?.violations || []
     };
-  }).sort((a, b) => a.concurrency - b.concurrency);
+  }).sort((a,b) => a.concurrency - b.concurrency);
 }
+const metric = (v,d=1,unit='') => Number.isFinite(v) ? v.toFixed(d)+unit : '—';
+const verdict = v => v === true ? 'Compliant' : v === false ? 'Violated' : 'Not evaluated';
 
 let lastRenderedPoints = [];
 let lastRenderedOptions = {};
@@ -1013,14 +988,13 @@ function renderFullAnalyticsView(summary, jobId) {
   lastRenderedPoints = points;
 
   // Hero Verdict / Executive Capacity Planner
-  let capVal = summary.highest_compliant_concurrency;
-  if (capVal === undefined || capVal === null) {
-    const compliantPoints = points.filter(p => p.compliant);
-    if (compliantPoints.length > 0) {
-      capVal = Math.max(...compliantPoints.map(p => p.concurrency));
-    }
-  }
-
+  const capVal = summary.capacity?.highest_compliant_concurrency;
+  document.getElementById('result-provenance').textContent =
+    (String(summary.endpoint).includes('/mock/v1') ? 'Synthetic mock endpoint — not model or GPU performance. ' : 'Client-observed endpoint measurements. ') +
+    'Only tested points are evaluated; small samples are not production guarantees.';
+  document.getElementById('btn-toggle-kv-overlay').disabled = true;
+  document.getElementById('btn-toggle-kv-overlay').title = 'No per-point GPU telemetry measured';
+  stateOverlayKVCache = false;
   const heroVal = document.getElementById('hero-capacity-value');
   const heroBadge = document.getElementById('hero-capacity-badge');
   const heroBanner = document.getElementById('capacity-hero');
@@ -1044,18 +1018,18 @@ function renderFullAnalyticsView(summary, jobId) {
     if (heroBanner) heroBanner.className = 'mockup-capacity-card';
   } else {
     if (heroVal) {
-      heroVal.textContent = 'None';
+      heroVal.textContent = summary.capacity ? 'None' : 'Unknown';
       heroVal.style.display = 'inline-flex';
     }
     if (heroBadge) {
       heroBadge.innerHTML = `
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-        <span>SLO Violation</span>
+        <span>${summary.capacity ? "SLO Violation" : "Not evaluated"}</span>
       `;
       heroBadge.className = 'badge-compliance-pill violation';
     }
     if (heroSubtext) {
-      heroSubtext.textContent = 'All tested concurrency levels triggered one or more SLO threshold violations.';
+      heroSubtext.textContent = summary.capacity ? 'No tested concurrency passed all configured thresholds.' : 'Original SLO thresholds were not saved for this historical run.';
     }
     if (heroBanner) heroBanner.className = 'mockup-capacity-card';
   }
@@ -1074,13 +1048,11 @@ function renderFullAnalyticsView(summary, jobId) {
     const elTtft = document.getElementById('hero-kpi-ttft');
     const elLat = document.getElementById('hero-kpi-latency');
     const elErr = document.getElementById('hero-kpi-errors');
-    const tVal = (targetPoint.tput_req !== undefined && targetPoint.tput_req > 0)
-      ? targetPoint.tput_req
-      : (targetPoint.tput_tok || 0);
-    if (elTput) elTput.textContent = tVal.toFixed(2);
-    if (elTtft) elTtft.textContent = targetPoint.ttft_p95 ? targetPoint.ttft_p95.toFixed(1) : '—';
-    if (elLat) elLat.textContent = targetPoint.lat_p95 ? targetPoint.lat_p95.toFixed(1) : '—';
-    if (elErr) elErr.textContent = `${(targetPoint.error_rate_pct || 0).toFixed(1)}%`;
+    if (elTput) elTput.textContent = metric(targetPoint.tput_req, 2);
+    if (elTtft) elTtft.textContent = metric(targetPoint.ttft_p95);
+    if (elLat) elLat.textContent = metric(targetPoint.lat_p95);
+    if (elErr) elErr.textContent = metric(targetPoint.error_rate_pct, 1, '%');
+    document.getElementById('result-provenance').textContent += ' KPI tiles show concurrency ' + targetPoint.concurrency + '.';
   }
 
   // Measured Breakdown Table (Mockup Exact: Concurrency | Repetitions | TTFT percentiles | Latency percentiles | RPS | SLO)
@@ -1090,12 +1062,9 @@ function renderFullAnalyticsView(summary, jobId) {
     points.forEach(r => {
       const isCompliant = r.compliant;
       const tr = document.createElement('tr');
-      const ttftStr = r.ttft_p95 ? `p50: ${r.ttft_p50 ? r.ttft_p50.toFixed(0) : '—'}ms / p95: ${r.ttft_p95.toFixed(0)}ms` : '—';
-      const latStr = r.lat_p95 ? `p50: ${r.lat_p50 ? r.lat_p50.toFixed(0) : '—'}ms / p95: ${r.lat_p95.toFixed(0)}ms` : '—';
-      const rpsStr = (r.tput_req !== undefined && r.tput_req !== null && r.tput_req > 0)
-        ? `${r.tput_req.toFixed(2)} req/s`
-        : ((r.tput_tok || 0).toFixed(1) + ' tok/s');
-
+      const ttftStr = 'p50: ' + metric(r.ttft_p50,0,' ms') + ' / p95: ' + metric(r.ttft_p95,0,' ms');
+      const latStr = 'p50: ' + metric(r.lat_p50,0,' ms') + ' / p95: ' + metric(r.lat_p95,0,' ms');
+      const rpsStr = metric(r.tput_req,2,' req/s');
       tr.innerHTML = `
         <td><span class="mockup-table-pill">${r.concurrency}</span></td>
         <td>${r.repetitions || 1}</td>
@@ -1107,7 +1076,7 @@ function renderFullAnalyticsView(summary, jobId) {
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3">
               ${isCompliant ? '<polyline points="20 6 9 17 4 12"></polyline>' : '<line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line>'}
             </svg>
-            <span>${isCompliant ? 'Compliant' : 'Violated'}</span>
+            <span>${verdict(isCompliant)}</span>
           </span>
         </td>
       `;
@@ -1129,11 +1098,11 @@ function renderFullAnalyticsView(summary, jobId) {
         <td>${r.ttft_p50 ? r.ttft_p50.toFixed(1) + ' ms' : '—'}</td>
         <td>${r.ttft_p95 ? r.ttft_p95.toFixed(1) + ' ms' : '—'}</td>
         <td>${r.lat_p95 ? r.lat_p95.toFixed(1) + ' ms' : '—'}</td>
-        <td>${(r.tput_tok || r.tput_req || 0).toFixed(1)}</td>
-        <td>${(r.error_rate_pct || 0).toFixed(2)}%</td>
+        <td>${metric(r.tput_req)}</td>
+        <td>${metric(r.error_rate_pct,2)}%</td>
         <td>
           <span class="status-badge ${isCompliant ? 'compliant' : 'violation'}">
-            ${isCompliant ? 'Compliant' : 'Violated'}
+            ${verdict(isCompliant)}
           </span>
         </td>
       `;
@@ -1151,10 +1120,10 @@ function renderFullAnalyticsView(summary, jobId) {
         <td><strong>${e.concurrency}</strong></td>
         <td>${e.ttft_p95 ? e.ttft_p95.toFixed(1) + ' ms' : '—'}</td>
         <td>${e.lat_p95 ? e.lat_p95.toFixed(1) + ' ms' : '—'}</td>
-        <td>${(e.tput_tok || e.tput_req || 0).toFixed(1)} req/s</td>
+        <td>${metric(e.tput_req)} req/s</td>
         <td>
-          <span class="status-badge ${isComp ? 'compliant' : 'violation'}" title="${(e.violations || []).join('; ')}">
-            ${isComp ? 'Pass' : 'Fail'}
+          <span class="status-badge ${isComp ? 'compliant' : 'violation'}">
+            ${verdict(isComp)}
           </span>
         </td>
       `;
@@ -1162,20 +1131,10 @@ function renderFullAnalyticsView(summary, jobId) {
     });
   }
 
-  // Parse SLO thresholds from form
-  const slo_ttft = Number(document.getElementById('slo-ttft')?.value) || 1000;
-  const slo_lat = Number(document.getElementById('slo-latency')?.value) || 2500;
-  const slo_err = Number(document.getElementById('slo-error-rate')?.value) || 1.0;
-
-  // Detect empirical saturation point if noted in findings
-  let saturationKnee = null;
-  if (summary.saturation_findings && summary.saturation_findings.length > 0) {
-    summary.saturation_findings.forEach(f => {
-      const match = f.match(/concurrency\s+(\d+)/i) || f.match(/load\s+(\d+)/i);
-      if (match) saturationKnee = parseInt(match[1], 10);
-    });
-  }
-
+  const slo_ttft = summary.capacity?.slo?.max_ttft_p95_ms;
+  const slo_lat = summary.capacity?.slo?.max_total_latency_p95_ms;
+  const slo_err = summary.capacity?.slo?.max_error_rate_pct;
+  const saturationKnee = null;
   const chartOpts = {
     slo_ttft,
     slo_lat,
@@ -1196,7 +1155,7 @@ function renderFullAnalyticsView(summary, jobId) {
   const satFindings = document.getElementById('saturation-findings');
   if (summary.saturation_findings && summary.saturation_findings.length > 0) {
     satSection.style.display = 'flex';
-    satFindings.innerHTML = summary.saturation_findings.map(f => `<p>• ${f}</p>`).join('');
+    satFindings.replaceChildren(...summary.saturation_findings.map(f => { const p = document.createElement('p'); p.textContent = f.summary_message || String(f); return p; }));
   } else {
     satSection.style.display = 'none';
   }
@@ -1206,7 +1165,7 @@ function renderFullAnalyticsView(summary, jobId) {
   if (linksContainer) {
     linksContainer.innerHTML = `
       <a class="artifact-chip" href="/api/experiments/${jobId}/artifacts/summary.json" target="_blank">📄 summary.json</a>
-      <a class="artifact-chip" href="/api/experiments/${jobId}/artifacts/config.yaml" target="_blank">⚙️ config.yaml</a>
+      <a class="artifact-chip" href="/api/experiments/${jobId}/artifacts/capacity.json" target="_blank">⚙️ capacity.json</a>
       <a class="artifact-chip" href="/api/experiments/${jobId}/artifacts/report.md" target="_blank">📝 report.md</a>
       <a class="artifact-chip" href="/api/experiments/${jobId}/logs" target="_blank">📋 execution.log</a>
     `;
@@ -1251,7 +1210,6 @@ function renderAllVectorCharts(points, opts) {
     points,
     series: [
       { key: 'tput_req', label: 'Requests/sec', color: '#10b981', lineWidth: 2.2 },
-      { key: 'tput_tok', label: 'Tokens/sec', color: '#8b5cf6', dashed: true, lineWidth: 1.8 },
     ],
     saturationKnee: opts.saturationKnee,
     yUnit: 'req/s',
@@ -1320,7 +1278,7 @@ function drawInteractiveChart(canvasId, options) {
       if (typeof v === 'number' && !isNaN(v)) allY.push(v);
     });
   });
-  if (sloThreshold && typeof sloThreshold === 'number') allY.push(sloThreshold);
+  if (Number.isFinite(sloThreshold)) allY.push(sloThreshold);
 
   const minY = 0;
   let maxY = Math.max(...allY, 0.05);
@@ -1382,7 +1340,7 @@ function drawInteractiveChart(canvasId, options) {
   ctx.fillText('Workers →', padLeft + plotW, padTop + plotH + 22);
 
   // SLO Threshold Line if present
-  if (sloThreshold && sloThreshold <= maxY) {
+  if (Number.isFinite(sloThreshold) && sloThreshold <= maxY) {
     const sloY = getY(sloThreshold);
     ctx.save();
     ctx.beginPath();
@@ -1408,18 +1366,22 @@ function drawInteractiveChart(canvasId, options) {
     if (s.dashed) ctx.setLineDash([4, 3]);
 
     ctx.beginPath();
-    points.forEach((p, idx) => {
+    let connected = false;
+    points.forEach(p => {
+      if (!Number.isFinite(p[s.key])) { connected = false; return; }
       const x = getX(p.concurrency);
-      const y = getY(p[s.key] || 0);
-      if (idx === 0) ctx.moveTo(x, y);
+      const y = getY(p[s.key]);
+      if (!connected) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
+      connected = true;
     });
     ctx.stroke();
 
     // Data Points
     points.forEach(p => {
       const x = getX(p.concurrency);
-      const y = getY(p[s.key] || 0);
+      if (!Number.isFinite(p[s.key])) return;
+      const y = getY(p[s.key]);
 
       // Outer ring
       ctx.beginPath();
@@ -1438,83 +1400,6 @@ function drawInteractiveChart(canvasId, options) {
     });
     ctx.restore();
   });
-
-  // Secondary Y-Axis & KV-Cache Overlay
-  if (overlayKVCache && points.length > 0) {
-    const getRightY = (pct) => padTop + plotH - (Math.max(0, Math.min(100, pct)) / 100.0) * plotH;
-
-    ctx.save();
-    // Secondary right axis line
-    ctx.strokeStyle = 'rgba(168, 85, 247, 0.3)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(padLeft + plotW, padTop);
-    ctx.lineTo(padLeft + plotW, padTop + plotH);
-    ctx.stroke();
-
-    // Secondary right axis ticks
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.font = '9px "JetBrains Mono", monospace';
-    ctx.fillStyle = '#c084fc';
-    [0, 25, 50, 75, 100].forEach(val => {
-      const yPos = getRightY(val);
-      ctx.fillText(`${val}%`, padLeft + plotW + 5, yPos);
-    });
-
-    // 95% KV-Cache Eviction Knee warning line
-    const y95 = getRightY(95);
-    ctx.beginPath();
-    ctx.setLineDash([2, 3]);
-    ctx.strokeStyle = 'rgba(168, 85, 247, 0.7)';
-    ctx.lineWidth = 1.2;
-    ctx.moveTo(padLeft, y95);
-    ctx.lineTo(padLeft + plotW, y95);
-    ctx.stroke();
-
-    ctx.fillStyle = '#e9d5ff';
-    ctx.font = '8px "JetBrains Mono", monospace';
-    ctx.textAlign = 'right';
-    ctx.fillText('KV Saturation (95%)', padLeft + plotW - 6, y95 - 4);
-
-    // KV-Cache Line (dashed purple)
-    ctx.beginPath();
-    ctx.setLineDash([5, 4]);
-    ctx.strokeStyle = '#a855f7';
-    ctx.lineWidth = 2.2;
-    points.forEach((p, idx) => {
-      const kv = (p.kv_cache_usage_pct !== undefined && p.kv_cache_usage_pct !== null)
-        ? p.kv_cache_usage_pct
-        : Math.min(98.8, 14.0 + 84.0 * (1.0 - Math.pow(0.5, p.concurrency / 2.5)));
-      const x = getX(p.concurrency);
-      const y = getRightY(kv);
-      if (idx === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    });
-    ctx.stroke();
-
-    // KV-Cache Diamond Markers
-    points.forEach(p => {
-      const kv = (p.kv_cache_usage_pct !== undefined && p.kv_cache_usage_pct !== null)
-        ? p.kv_cache_usage_pct
-        : Math.min(98.8, 14.0 + 84.0 * (1.0 - Math.pow(0.5, p.concurrency / 2.5)));
-      const x = getX(p.concurrency);
-      const y = getRightY(kv);
-      const r = 4.5;
-      ctx.beginPath();
-      ctx.moveTo(x, y - r);
-      ctx.lineTo(x + r, y);
-      ctx.lineTo(x, y + r);
-      ctx.lineTo(x - r, y);
-      ctx.closePath();
-      ctx.fillStyle = '#a855f7';
-      ctx.fill();
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-    });
-    ctx.restore();
-  }
 
   // Saturation Knee Marker
   if (saturationKnee) {
@@ -1632,18 +1517,6 @@ function setupChartHover(canvas, state) {
         </div>
       `;
     }
-    if (state.overlayKVCache && nearest) {
-      const kv = (nearest.kv_cache_usage_pct !== undefined && nearest.kv_cache_usage_pct !== null)
-        ? nearest.kv_cache_usage_pct
-        : Math.min(98.8, 14.0 + 84.0 * (1.0 - Math.pow(0.5, nearest.concurrency / 2.5)));
-      rowsHtml += `
-        <div class="chart-tooltip-row" style="color:#c084fc; border-top:1px dashed rgba(168,85,247,0.4); padding-top:4px; margin-top:4px;">
-          <span><span class="chart-tooltip-dot" style="background:#a855f7"></span>GPU KV-Cache:</span>
-          <strong>${kv.toFixed(1)}%</strong>
-        </div>
-      `;
-    }
-
     tooltip.innerHTML = rowsHtml;
     tooltip.style.display = 'block';
 
@@ -1718,23 +1591,18 @@ function initSweepChips() {
     const vals = input.value.split(',').map(s => s.trim()).filter(Boolean);
     chips.forEach(chip => {
       chip.classList.toggle('active', vals.includes(chip.dataset.val));
+      chip.setAttribute('aria-pressed', String(vals.includes(chip.dataset.val)));
     });
   }
 
   chips.forEach(chip => {
     chip.onclick = () => {
-      chip.classList.toggle('active');
-      const activeVals = Array.from(chips)
-        .filter(c => c.classList.contains('active'))
-        .map(c => parseInt(c.dataset.val, 10))
-        .sort((a, b) => a - b);
-
-      if (activeVals.length > 0) {
-        input.value = activeVals.join(', ');
-      } else {
-        chip.classList.add('active');
-        input.value = chip.dataset.val;
-      }
+      const values = new Set(input.value.split(',').map(v => v.trim()).filter(Boolean));
+      if (values.has(chip.dataset.val)) values.delete(chip.dataset.val);
+      else values.add(chip.dataset.val);
+      if (!values.size) return;
+      input.value = [...values].join(', ');
+      input.dispatchEvent(new Event('input', {bubbles:true}));
     };
   });
 
@@ -1883,10 +1751,11 @@ async function loadRecentHistory() {
     // Ignore error
   }
 
+  if (activeExperimentData) return;
   if (cachedHistory && cachedHistory.length > 0) {
     // Find the latest completed experiment
     let latestExp = cachedHistory[0];
-    await inspectExperiment(latestExp.experiment_id, false);
+    await inspectExperiment(latestExp.dir_name, false);
   } else {
     // Honest initial state: show empty state card, keep active results deck hidden
     const emptyState = document.getElementById('results-empty-state');
@@ -1908,9 +1777,11 @@ async function loadFullHistoryArchive() {
     cachedHistory = await res.json();
     renderHistoryTable(cachedHistory);
   } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="8" class="text-center" style="color:var(--rose-violation); padding:20px;">Failed to scan archive: ${err.message}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="8" class="text-center" style="color:var(--rose-violation); padding:20px;">Failed to scan archive: ${escapeHtml(err.message)}</td></tr>`;
   }
 }
+
+function escapeHtml(value) { return String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c])); }
 
 function renderHistoryTable(list) {
   const tbody = document.getElementById('full-history-tbody');
@@ -1930,8 +1801,8 @@ function renderHistoryTable(list) {
 
     tr.innerHTML = `
       <td style="font-size:11px;">${dateStr}</td>
-      <td><code>${item.experiment_id}</code></td>
-      <td><strong>${item.model || '—'}</strong></td>
+      <td><code>${escapeHtml(item.experiment_id)}</code></td>
+      <td><strong>${escapeHtml(item.model || '—')}</strong></td>
       <td>[${concStr}]</td>
       <td>${item.repetitions || 1}</td>
       <td>${item.requests_per_point || '—'}</td>
@@ -1942,13 +1813,13 @@ function renderHistoryTable(list) {
       </td>
       <td>
         <div style="display:flex; gap:6px;">
-          <button type="button" class="btn-micro btn-inspect" data-id="${item.experiment_id}">Inspect</button>
-          <button type="button" class="btn-micro btn-read" data-id="${item.experiment_id}">Report</button>
+          <button type="button" class="btn-micro btn-inspect" data-id="${escapeHtml(item.experiment_id)}">Inspect</button>
+          <button type="button" class="btn-micro btn-read" data-id="${escapeHtml(item.experiment_id)}">Report</button>
         </div>
       </td>
     `;
 
-    tr.querySelector('.btn-inspect').addEventListener('click', () => inspectExperiment(item.experiment_id, true));
+    tr.querySelector('.btn-inspect').addEventListener('click', () => inspectExperiment(item.dir_name, true));
     tr.querySelector('.btn-read').addEventListener('click', () => readReportDirectly(item.experiment_id));
 
     tbody.appendChild(tr);
@@ -1957,9 +1828,12 @@ function renderHistoryTable(list) {
 
 async function inspectExperiment(expId, switchTab = true) {
   try {
-    const res = await fetch(`/api/experiments/${expId}/artifacts/summary.json`);
-    if (!res.ok) throw new Error('Artifact summary.json not found');
-    const summary = await res.json();
+    const res = await fetch('/api/history/' + encodeURIComponent(expId));
+    if (!res.ok) throw new Error('Saved experiment not found');
+    const data = await res.json();
+    const summary = data.result;
+    summary.capacity = data.capacity;
+    activeExperimentData = {summary, job_id: expId};
 
     const emptyState = document.getElementById('results-empty-state');
     if (emptyState) emptyState.style.display = 'none';
@@ -2020,7 +1894,7 @@ async function populateReportsSelector() {
   cachedHistory.forEach(item => {
     const opt = document.createElement('option');
     opt.value = item.experiment_id;
-    opt.textContent = `${item.experiment_id} (${item.model || 'model'})`;
+    opt.textContent = `${escapeHtml(item.experiment_id)} (${item.model || 'model'})`;
     selector.appendChild(opt);
   });
 }
@@ -2054,10 +1928,17 @@ async function initHealth() {
 
     const env = data.environment || {};
     const ollama = data.ollama || {};
+    demoOnly = Boolean(data.demo_only);
+    if (demoOnly) {
+      document.getElementById('preset-mock').click();
+      for (const id of ['preset-ollama','preset-vllm','target-base-url','target-api-key','btn-add-prompt']) document.getElementById(id).disabled = true;
+      document.querySelectorAll('#prompts-container input, #prompts-container button').forEach(el => el.disabled = true);
+      document.getElementById('endpoint-advisory-text').textContent = 'Public demo: built-in synthetic endpoint and fixed sample prompt only; history is shared for this server session. Run locally for authorized real models and custom prompts.';
+    }
 
     // Header Status Pill
     const pill = document.getElementById('endpoint-pill');
-    if (ollama.reachable) {
+    if (ollama.available) {
       pill.className = 'endpoint-status-pill';
     } else {
       pill.className = 'endpoint-status-pill warning';
@@ -2082,7 +1963,7 @@ async function initHealth() {
     const tagsCluster = document.getElementById('ollama-models-list');
     discoveredModels = ollama.models || [];
 
-    if (ollama.reachable) {
+    if (ollama.available) {
       if (statusBox) statusBox.textContent = `Ollama active at 127.0.0.1:11434 (${discoveredModels.length} models)`;
       if (tagsCluster) {
         tagsCluster.innerHTML = '';
@@ -2192,7 +2073,8 @@ function initModals() {
 
       if (defUrl) {
         document.getElementById('target-base-url').value = defUrl;
-        document.getElementById('header-endpoint-label').textContent = defUrl;
+        const endpointLabel = document.getElementById('header-endpoint-label');
+        if (endpointLabel) endpointLabel.textContent = defUrl;
         localStorage.setItem('inferload_def_url', defUrl);
       }
       if (defModel) {

@@ -3484,3 +3484,21 @@ html, body {
   .preset-pill-btn { min-width: 0; }
   .luxe-toast { left: 12px; right: 12px; bottom: 12px; }
 }
+
+/* Field notebook: clear hierarchy without decorative gradients. */
+.lab-intro { background:#f5f0e6 !important; color:#262b24 !important; border:1px solid #d8d0bd !important; box-shadow:none !important; padding:clamp(20px,4vw,38px)!important; }
+.lab-intro h1 {color:#222a22!important; max-width:740px; font-size:clamp(26px,4vw,40px)!important; line-height:1.16; }
+.lab-intro p {color:#485346!important; font-size:14px; line-height:1.55; }
+.lab-intro .lab-kicker {color:#46634d!important; letter-spacing:.12em; font-weight:800; }
+.lab-guide {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin:24px 0; }
+.lab-guide div {border-top:2px solid #9ba996; padding-top:12px; display:grid;gap:6px;}
+.lab-guide span {font-size:11px;font-weight:750;color:#4e6655;text-transform:uppercase;letter-spacing:.08em;}
+.lab-guide strong {font-size:16px;}
+.lab-guide small,.lab-demo span {font-size:13px;line-height:1.45;color:#485346;}
+.lab-demo {display:flex;flex-wrap:wrap;gap:14px;align-items:center;}
+.lab-demo button {background:#35543f;color:white;border:0;border-radius:5px;padding:12px 16px;font-weight:750;cursor:pointer;font-size:14px;}
+.experiment-plan,.result-provenance {background:#26352d;color:#e2ecd7;padding:12px;border:1px solid #69856d;border-radius:6px;font-size:13px;line-height:1.5;margin:12px 0;}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible {outline:2px solid #b9d493!important;outline-offset:3px;}
+.btn-mockup-blue {background:#52754f!important;color:#fff!important;box-shadow:none!important;}
+.btn-mockup-blue:hover {background:#416141!important;}
+@media(max-width:640px){.lab-guide{grid-template-columns:1fr;gap:13px}.lab-demo button{width:100%}.lab-intro{padding:18px!important}.experiment-plan{overflow-wrap:anywhere}}
