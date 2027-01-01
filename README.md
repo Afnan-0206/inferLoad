@@ -114,8 +114,11 @@ YAML / browser form -> validated workload -> async runner
 - [tests/](tests/): unit and local integration checks.
 
 ```sh
-pytest -v
+python -m pip install -c requirements-test.txt -e '.[dev]'
+python -m pytest -q
 ```
+
+The CI matrix tests Python 3.12–3.14 using the same installation command. The integration tests start an isolated loopback OpenAI-compatible mock server; web reachability and telemetry failures are injected. No external provider or GPU is required. Mock results and demo metrics are synthetic, not real inference measurements.
 
 For actual vLLM/GPU experiments, use [the real-server guide](docs/real_server.md), [GPU validation](docs/gpu-validation.md), [recorded GPU report](docs/results/vllm_gpu_validation.md), and [reproducibility checklist](docs/reproducibility.md). The repository contains documented examples and prior measurement reports; rerun on your own environment and report hardware, sampling controls, server settings and trial details.
 
